@@ -1,0 +1,767 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/>
+<title>IBM ACE 12 + IBM MQ on Kubernetes — Complete DEV-to-PROD Guide</title>
+<style>
+:root{--bg:#0b1020;--panel:#121a2e;--panel2:#18233b;--ink:#edf3ff;--muted:#aab8d1;--line:#31415f;--cyan:#61d8e8;--blue:#7da8ff;--green:#7ee0b0;--yellow:#ffd479;--red:#ff9292}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0b1020,#101a30);color:var(--ink);font:16px/1.65 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{padding:54px max(22px,calc((100% - 1100px)/2));background:radial-gradient(ellipse at 80% 10%,#24436b 0,transparent 48%),#101a30;border-bottom:1px solid var(--line)}
+header h1{font-size:clamp(2rem,5vw,3.3rem);line-height:1.1;margin:.4em 0}header p{max-width:850px;color:var(--muted);font-size:1.08rem}
+main{max-width:1100px;margin:auto;padding:24px}section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px;margin:22px 0;scroll-margin-top:20px}
+h2{font-size:1.65rem;margin-top:0}h3{color:var(--cyan);margin-top:1.5em}h4{margin-bottom:.3em;color:var(--yellow)}
+a{color:var(--cyan)}.pill{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:4px 10px;color:var(--cyan);font-size:.85rem;margin:4px}
+.note,.warn,.success{padding:14px 16px;border-radius:10px;margin:16px 0;background:#172943;border-left:4px solid var(--cyan)}.warn{background:#302719;border-color:var(--yellow)}.success{background:#142c28;border-color:var(--green)}
+pre{overflow:auto;background:#070c18;border:1px solid #293750;border-radius:10px;padding:16px;color:#e7efff;font: .91rem/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre}
+code{font-family:ui-monospace,monospace;color:#bfe9ff}.small{font-size:.9rem;color:var(--muted)}table{width:100%;border-collapse:collapse;margin:14px 0}td,th{border-bottom:1px solid var(--line);padding:10px;text-align:left;vertical-align:top}th{color:var(--cyan)}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0}nav a{background:var(--panel2);padding:7px 12px;border-radius:8px;text-decoration:none}
+.diagram{overflow:auto;background:#080f20;border:1px solid var(--line);border-radius:12px;padding:14px;margin:16px 0}
+svg{min-width:760px;width:100%;height:auto}.node{fill:#172b48;stroke:#6c9dd6;stroke-width:2}.node2{fill:#183b3a;stroke:#63d8b1;stroke-width:2}.node3{fill:#3a2e1a;stroke:#e7bd69;stroke-width:2}.node4{fill:#302444;stroke:#b49aff;stroke-width:2}.st{fill:#f2f6ff;font-size:15px;font-weight:600}.sub{fill:#b7c8df;font-size:12px}.arr{stroke:#65d9e8;stroke-width:2.5;fill:none;stroke-dasharray:8 6;animation:dash 2s linear infinite}.arr2{stroke:#8ee0b6;stroke-width:2.5;fill:none;stroke-dasharray:8 6;animation:dash 2.8s linear infinite}@keyframes dash{to{stroke-dashoffset:-28}}
+li{margin:7px 0}.step{border-left:2px solid var(--line);padding-left:18px;margin:18px 0}.step strong{color:var(--green)}.toc{columns:2}.foot{color:var(--muted);text-align:center;padding:30px}
+@media(max-width:650px){main{padding:12px}section{padding:18px}.toc{columns:1}}
+</style></head>
+<body>
+<header><span class="pill">Beginner friendly</span><span class="pill">IBM ACE 12</span><span class="pill">ACE Toolkit + MQ</span><span class="pill">Kubernetes</span>
+<h1>Deploy IBM App Connect Enterprise 12 on Kubernetes</h1>
+<p>A from-scratch guide covering ACE Toolkit development, IBM MQ connectivity, BAR packaging, IBM App Connect Operator deployment, Kubernetes production rollout, monitoring and rollback — with practical examples and architecture diagrams.</p>
+<p class="small">Commands are shown with comments explaining what they do. Replace every value written as YOUR_... or &lt;...&gt; with your own environment's value before running it.</p></header>
+<main>
+<nav><a href="#mental-model">Start here</a><a href="#diagram">Architecture</a><a href="#prereq">Prerequisites</a><a href="#cluster">Cluster</a><a href="#bar">Build BAR</a><a href="#operator">Install Operator</a><a href="#runtime">Deploy ACE</a><a href="#test">Test</a><a href="#trouble">Troubleshoot</a><a href="#ace-mq-flow">Build an ACE + MQ flow</a></nav>
+<section id="mental-model"><h2>1. First understand what you are building</h2>
+<p><b>IBM ACE</b> runs integration flows. A flow receives a message, transforms or validates it, and sends it to another system. <b>Kubernetes</b> runs and manages containerized applications. It can restart failed containers, provide stable networking, and run multiple copies.</p>
+<table><tr><th>Term</th><th>Simple meaning</th></tr>
+<tr><td>Container image</td><td>A packaged runtime template containing the software needed to start ACE.</td></tr>
+<tr><td>Container / Pod</td><td>A running copy of that image. Kubernetes normally schedules one or more containers inside a Pod.</td></tr>
+<tr><td>Cluster</td><td>The Kubernetes environment made of control-plane and worker nodes.</td></tr>
+<tr><td>Namespace</td><td>A logical workspace inside the cluster, like a project folder.</td></tr>
+<tr><td>Deployment / ReplicaSet</td><td>Generic Kubernetes objects that maintain a requested number of Pods. With IBM Operator, you normally create an IBM custom resource instead.</td></tr>
+<tr><td>Service</td><td>A stable internal address that sends traffic to the right Pods.</td></tr>
+<tr><td>Ingress</td><td>A rule that allows external HTTP/HTTPS traffic into a cluster through an ingress controller.</td></tr>
+<tr><td>Operator</td><td>An IBM controller that understands ACE-specific resources and manages the ACE runtime for you.</td></tr>
+<tr><td>IntegrationRuntime</td><td>The IBM custom resource describing the ACE runtime you want, including version, license, BAR file and replica count.</td></tr>
+<tr><td>BAR file</td><td>A deployable archive containing your ACE applications, flows and related resources.</td></tr></table>
+<div class="warn"><b>Important version note:</b> IBM's container documentation has multiple release streams and operator versions. The current 12.0.x documentation identifies <code>IntegrationRuntime</code> as the resource to use. The older <code>IntegrationServer</code> custom resource is deprecated in newer operator releases. Always match the operator, ACE runtime version, Kubernetes version and license to IBM's compatibility matrix.</div>
+<p>We will use the IBM-supported Operator method, not a hand-written generic Kubernetes Deployment. This lets IBM's Operator create and manage the ACE runtime resources.</p></section>
+<section id="diagram"><h2>2. End-to-end architecture diagram</h2>
+<p>Read the diagram from left to right. The developer builds a BAR file. Kubernetes hosts the IBM Operator and ACE runtime. A client calls the endpoint exposed through an ingress or gateway. The request reaches an ACE Pod, where the message flow runs and calls a backend such as IBM MQ or a REST service.</p>
+<div class="diagram"><svg aria-label="End-to-end ACE on Kubernetes deployment architecture" role="img" viewbox="0 0 1100 620">
+<defs><marker id="ah" markerheight="10" markerwidth="10" orient="auto" refx="8" refy="3"><path d="M0 0 L9 3 L0 6" fill="none" stroke="#65d9e8" stroke-width="1.5"></path></marker></defs>
+<rect class="node4" height="115" rx="13" width="220" x="20" y="35"></rect><text class="st" text-anchor="middle" x="130" y="68">Developer workstation</text><text class="sub" text-anchor="middle" x="130" y="94">ACE Toolkit</text><text class="sub" text-anchor="middle" x="130" y="115">Build BAR archive</text>
+<rect class="node3" height="115" rx="13" width="220" x="300" y="35"></rect><text class="st" text-anchor="middle" x="410" y="68">Artifact location</text><text class="sub" text-anchor="middle" x="410" y="94">BAR file repository</text><text class="sub" text-anchor="middle" x="410" y="115">HTTPS / Dashboard</text>
+<path class="arr" d="M240 92 H300" marker-end="url(#ah)"></path>
+<rect fill="#0e1a2c" height="555" rx="18" stroke="#52749d" stroke-width="2" width="500" x="570" y="25"></rect><text class="st" x="590" y="55">KUBERNETES CLUSTER</text>
+<rect class="node4" height="82" rx="12" width="420" x="610" y="78"></rect><text class="st" text-anchor="middle" x="820" y="108">IBM App Connect Operator</text><text class="sub" text-anchor="middle" x="820" y="132">Watches IntegrationRuntime custom resource</text>
+<path class="arr" d="M520 92 H610" marker-end="url(#ah)"></path>
+<rect class="node3" height="70" rx="12" width="420" x="610" y="188"></rect><text class="st" text-anchor="middle" x="820" y="216">IntegrationRuntime custom resource</text><text class="sub" text-anchor="middle" x="820" y="239">ACE version • license • BAR URL • replicas</text>
+<path class="arr" d="M820 160 V188" marker-end="url(#ah)"></path>
+<rect fill="#122b2c" height="170" rx="12" stroke="#63d8b1" stroke-width="2" width="420" x="610" y="286"></rect><text class="st" text-anchor="middle" x="820" y="313">ACE runtime Pods (managed by Operator)</text>
+<rect class="node2" height="94" rx="10" width="170" x="635" y="333"></rect><text class="st" text-anchor="middle" x="720" y="362">ACE Pod 1</text><text class="sub" text-anchor="middle" x="720" y="385">Integration Server</text><text class="sub" text-anchor="middle" x="720" y="405">Message flows</text>
+<rect class="node2" height="94" rx="10" width="170" x="835" y="333"></rect><text class="st" text-anchor="middle" x="920" y="362">ACE Pod 2</text><text class="sub" text-anchor="middle" x="920" y="385">Integration Server</text><text class="sub" text-anchor="middle" x="920" y="405">Message flows</text>
+<path class="arr2" d="M820 258 V286" marker-end="url(#ah)"></path>
+<rect class="node" height="70" rx="12" width="420" x="610" y="478"></rect><text class="st" text-anchor="middle" x="820" y="506">Kubernetes Service</text><text class="sub" text-anchor="middle" x="820" y="529">Stable internal address → ready ACE Pods</text>
+<path class="arr2" d="M820 456 V478" marker-end="url(#ah)"></path>
+<rect class="node" height="105" rx="13" width="220" x="20" y="260"></rect><text class="st" text-anchor="middle" x="130" y="292">Client / API consumer</text><text class="sub" text-anchor="middle" x="130" y="317">Browser • Postman</text><text class="sub" text-anchor="middle" x="130" y="339">Application</text>
+<rect class="node3" height="105" rx="13" width="220" x="300" y="260"></rect><text class="st" text-anchor="middle" x="410" y="292">Ingress / API gateway</text><text class="sub" text-anchor="middle" x="410" y="317">TLS termination / routing</text><text class="sub" text-anchor="middle" x="410" y="339">Kong or ingress controller</text>
+<path class="arr" d="M240 312 H300" marker-end="url(#ah)"></path><path class="arr" d="M520 312 H570 V512 H610" marker-end="url(#ah)"></path>
+<rect class="node2" height="105" rx="13" width="220" x="20" y="440"></rect><text class="st" text-anchor="middle" x="130" y="473">Backend systems</text><text class="sub" text-anchor="middle" x="130" y="498">IBM MQ • REST API</text><text class="sub" text-anchor="middle" x="130" y="520">Database • SAP • TCP</text>
+<path class="arr2" d="M610 390 H555 V492 H240" marker-end="url(#ah)"></path>
+<text class="sub" text-anchor="middle" x="550" y="475">Outbound call</text>
+<text class="sub" text-anchor="middle" x="550" y="600">Conceptual architecture: exact Services, ports, ingress and policies depend on the installed Operator version and cluster.</text>
+</svg></div>
+<h3>What happens when a request arrives?</h3>
+<ol><li>The client sends an HTTPS request to the public hostname.</li><li>Ingress or Kong receives the request and routes it to the Kubernetes Service.</li><li>The Service selects a ready ACE Pod.</li><li>The ACE HTTP/API flow validates and processes the request.</li><li>ACE calls IBM MQ, a database or another API.</li><li>ACE returns the response; logs and metrics help the support team monitor the flow.</li></ol></section>
+<section id="prereq"><h2>3. Prerequisites — what you need before typing commands</h2>
+<ul><li>A supported Kubernetes cluster. For a first exercise, use a company-provided development cluster or a local Kubernetes cluster. A laptop cluster is for learning, not production.</li><li>Cluster permissions to install CRDs, an Operator, namespaces, secrets and ingress resources. Ask your platform administrator if you do not have these permissions.</li><li>IBM App Connect Operator entitlement and a valid ACE license. Do not invent or copy a license value from examples.</li><li>IBM Entitled Registry key if the runtime image must be pulled from IBM's registry.</li><li>ACE Toolkit installed on your workstation, with a sample flow that can be packaged as a BAR file.</li><li>CLI tools: <code>kubectl</code>, <code>helm</code>, Docker (if building/pushing a custom image), and access to the cluster.</li><li>A BAR file location reachable by the cluster, such as the App Connect Dashboard content server or a secured artifact repository.</li></ul>
+<div class="warn"><b>Mac note:</b> Your Mac is the workstation. The Kubernetes worker nodes run Linux containers. Confirm the cluster architecture and IBM's supported platform matrix before deploying. Do not assume that an ACE image built for one CPU architecture will run on another.</div>
+<h3>Check the command-line tools</h3><pre># Print kubectl client version
+kubectl version --client
+
+# Print Helm version (IBM Operator installation uses Helm 3 in the documented 12.x flow)
+helm version
+
+# Print Docker version (needed only if you build or push a custom image)
+docker version
+
+# Check which Kubernetes cluster your terminal is connected to
+kubectl config current-context
+
+# Check that the cluster API is reachable
+kubectl cluster-info
+
+# List worker nodes and their operating-system / CPU information
+kubectl get nodes -o wide</pre>
+<p>If <code>kubectl cluster-info</code> fails, stop here. Your terminal is not connected to a working cluster yet. Get the cluster access configuration from your administrator or local Kubernetes setup instructions.</p></section>
+<section id="cluster"><h2>4. Create a namespace for ACE</h2>
+<p>A namespace keeps the ACE resources grouped together. We will call ours <code>ace-lab</code>. Use a different name if your organisation has a naming standard.</p>
+<pre># Create a namespace called ace-lab
+kubectl create namespace ace-lab
+
+# Set ace-lab as the default namespace for this terminal context
+kubectl config set-context --current --namespace=ace-lab
+
+# Confirm the current namespace
+kubectl config view --minify --output 'jsonpath={..namespace}'; echo
+
+# List resources currently in the namespace
+kubectl get all -n ace-lab</pre>
+<div class="note">The Operator may be installed in a separate namespace, for example <code>ace-operator</code>. The ACE runtime can live in <code>ace-lab</code>. Follow the IBM installation guide for the exact operator scope and permissions selected by your platform team.</div></section>
+<section id="bar"><h2>5. Create your ACE application and BAR file</h2>
+<p>This work happens in <b>IBM ACE Toolkit</b>, not inside Kubernetes. Think of the BAR file as the deployable package for your message flow.</p>
+<div class="step"><strong>Step 5.1 — Create a simple test flow in ACE Toolkit</strong><p>Create a small HTTP/API flow that accepts a request and returns a response. For a first deployment, keep the flow independent of MQ and databases so you can prove the ACE runtime is working before adding external dependencies.</p></div>
+<div class="step"><strong>Step 5.2 — Test locally</strong><p>Run the flow in your local ACE test environment and verify its input and output. Fix errors before packaging.</p></div>
+<div class="step"><strong>Step 5.3 — Build a BAR file</strong><p>In Toolkit, use the BAR file editor / Build option and select the application and required libraries. Save the output, for example as <code>CustomerAPI.bar</code>.</p></div>
+<div class="step"><strong>Step 5.4 — Store the BAR file where the cluster can retrieve it</strong><p>For the Operator workflow, upload/import the BAR into the App Connect Dashboard content server and copy its generated BAR URL, or publish it to a supported external HTTPS repository. The URL must be reachable from the ACE runtime Pod. A file path on your Mac is not reachable by the cluster.</p></div>
+<div class="warn"><b>Do not paste a real secret into a public YAML file.</b> If your BAR repository needs authentication, create the appropriate IBM App Connect configuration object (for example, a BAR authentication configuration) and reference it as documented. Keep credentials in Kubernetes Secrets or approved secret management, not in source control.</div>
+<h3>Optional: command-line packaging</h3><pre># Load the ACE command environment on a Linux ACE installation.
+# On macOS, use the ACE Toolkit's supported build/export workflow or a configured ACE build host.
+. /opt/ibm/ace-12/server/bin/mqsiprofile
+
+# Example only: create a BAR from a Toolkit workspace.
+# Replace paths and project names; verify options with your installed ACE version.
+mqsicreatebar -data /path/to/workspace -b /path/to/output/CustomerAPI.bar -a CustomerAPI</pre>
+<p class="small">The exact packaging command and flags depend on your Toolkit/ACE fix pack and project structure. Use the Toolkit export/build action or check the local command help rather than assuming this example fits every workspace.</p></section>
+<section id="operator"><h2>6. Install the IBM App Connect Operator</h2>
+<p>The Operator is the IBM controller that knows how to create and manage ACE runtimes. For the documented online Helm method, IBM publishes a chart repository. Before installing it, your cluster must meet the IBM prerequisites, including automated certificate management and supported Kubernetes version.</p>
+<div class="warn"><b>Administrator step:</b> Installing an Operator and its Custom Resource Definitions changes cluster-wide APIs and permissions. If this is a corporate cluster, ask the Kubernetes/platform administrator to perform or approve this section.</div>
+<h3>Step 6.1 — Check whether cert-manager is installed</h3><pre># List cert-manager pods across all namespaces
+kubectl get pods -A | grep cert-manager
+
+# List cert-manager API resources, if installed
+kubectl get crd | grep cert-manager</pre>
+<p>If cert-manager is missing or not at an IBM-supported version, follow the exact cert-manager setup instructions for your selected IBM App Connect Operator release. Do not install a random cert-manager version.</p>
+<h3>Step 6.2 — Add IBM's Helm chart repository</h3><pre># Add the IBM Helm chart repository to your local Helm configuration
+helm repo add ibm-helm https://raw.githubusercontent.com/IBM/charts/master/repo/ibm-helm
+
+# Download the latest chart index from the repository
+helm repo update
+
+# Search the repository for the App Connect Operator chart
+helm search repo ibm-helm/ibm-appconnect-operator</pre>
+<h3>Step 6.3 — Create an Operator namespace</h3><pre># Create a dedicated namespace for the Operator (if it does not already exist)
+kubectl create namespace ace-operator
+
+# Make that namespace the current default for this terminal
+kubectl config set-context --current --namespace=ace-operator</pre>
+<h3>Step 6.4 — Install the Operator chart</h3><pre># Install the IBM App Connect Operator into the dedicated operator namespace.
+# CHART_VERSION must be the chart version approved for the selected ACE 12 release.
+helm install ibm-appconnect ibm-helm/ibm-appconnect-operator \
+  --namespace ace-operator \
+  --version CHART_VERSION \
+  --set namespace=ace-operator \
+  --set operator.installMode=AllNamespaces
+
+# Verify the Helm release was installed successfully.
+helm list -n ace-operator
+
+# Verify that the Operator Pod is running.
+kubectl get pods -n ace-operator
+
+# Check the Operator's recent logs if the Pod is not healthy.
+kubectl logs -n ace-operator deployment/ibm-appconnect-ibm-appconnect-operator --since=15m</pre>
+<p class="small">Replace <code>CHART_VERSION</code> with the exact chart version returned by <code>helm search repo</code> and approved by your administrator. Do not copy an arbitrary version from an old tutorial.</p>
+<h3>Step 6.5 — Verify the Operator</h3><pre># Check the Helm release status
+helm list -n ace-operator
+
+# Check Operator Pods
+kubectl get pods -n ace-operator
+
+# Check the Operator Deployment
+kubectl get deployments -n ace-operator
+
+# Check recent namespace events if the Pod is not Running
+kubectl get events -n ace-operator --sort-by=.metadata.creationTimestamp</pre>
+<p>Continue only when the Operator Pod is healthy and its logs do not show installation or certificate errors.</p>
+<h3>Step 6.6 — Check that the ACE custom resource API exists</h3><pre># Confirm that the IntegrationRuntime custom resource definition is installed
+kubectl get crd | grep integrationruntimes
+
+# Ask Kubernetes which API versions and fields are available for this resource
+kubectl explain integrationruntime --api-version=appconnect.ibm.com/v1beta1</pre>
+<div class="note">IBM's 12.x documentation uses <code>apiVersion: appconnect.ibm.com/v1beta1</code> and <code>kind: IntegrationRuntime</code>. Always inspect the CRD installed in your cluster; the installed schema is the authority for that environment.</div></section>
+<section id="runtime"><h2>7. Make the ACE runtime pull secret and deploy IntegrationRuntime</h2>
+<h3>Step 7.1 — Create a registry pull secret</h3>
+<p>The Kubernetes worker node must be allowed to download the IBM ACE runtime image. Obtain your own entitlement key from IBM's Container Library. Never put the key directly in a YAML file or paste it into a shared terminal transcript.</p>
+<pre># Prompt securely for the IBM entitlement key (input is not echoed)
+read -s IBM_ENTITLEMENT_KEY
+
+# Create a Docker registry secret in the ACE runtime namespace.
+# This example uses IBM Entitled Registry credentials: username cp, server cp.icr.io.
+kubectl create secret docker-registry ibm-entitlement-key \
+  --docker-server=cp.icr.io \
+  --docker-username=cp \
+  --docker-password="$IBM_ENTITLEMENT_KEY" \
+  --namespace=ace-lab
+
+# Remove the shell variable from this terminal session
+unset IBM_ENTITLEMENT_KEY
+
+# Confirm that the secret object exists (this does not display its password)
+kubectl get secret ibm-entitlement-key -n ace-lab</pre>
+<p>Some Operator installation patterns provide or reference the entitlement secret through the IBM-specific configuration. Follow the documentation for your exact Operator release and verify how the pull secret is associated with the IntegrationRuntime. Do not assume the generic <code>imagePullSecrets</code> field is accepted at every CR location.</p>
+<h3>Step 7.2 — Create the IntegrationRuntime YAML</h3>
+<p>Create a file named <code>ace-runtime.yaml</code>. This is an IBM custom resource, not a generic Kubernetes Deployment. The Operator watches it and creates the underlying Kubernetes resources.</p>
+<pre>apiVersion: appconnect.ibm.com/v1beta1
+kind: IntegrationRuntime
+metadata:
+  name: customer-api
+  namespace: ace-lab
+spec:
+  license:
+    accept: true
+    license: "YOUR_IBM_LICENSE_ID"
+    use: "AppConnectEnterpriseProduction"
+  version: "12.0"
+  replicas: 1
+  logFormat: basic
+  barURL:
+    - "YOUR_REACHABLE_BAR_FILE_HTTPS_URL"
+  template:
+    spec:
+      containers:
+        - name: runtime
+          resources:
+            requests:
+              cpu: 300m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi</pre>
+<table><tr><th>Field</th><th>What it means</th></tr>
+<tr><td><code>apiVersion</code> / <code>kind</code></td><td>Tell Kubernetes this is an IBM IntegrationRuntime resource.</td></tr>
+<tr><td><code>metadata.name</code></td><td>Name of this ACE runtime instance.</td></tr>
+<tr><td><code>metadata.namespace</code></td><td>Namespace where the runtime is created.</td></tr>
+<tr><td><code>license.accept</code></td><td>Records acceptance of the applicable license terms. Only set after your organisation has accepted them.</td></tr>
+<tr><td><code>license.license</code></td><td>Your valid IBM license identifier. The value shown is a placeholder, not a real license.</td></tr>
+<tr><td><code>license.use</code></td><td>License use category. Select the exact value allowed by your entitlement; non-production/free and production values are not interchangeable.</td></tr>
+<tr><td><code>version</code></td><td>ACE runtime version/channel selection. Confirm the correct value for the installed Operator.</td></tr>
+<tr><td><code>replicas</code></td><td>Number of ACE runtime replicas requested.</td></tr>
+<tr><td><code>barURL</code></td><td>URL from which the runtime retrieves your BAR file. The cluster must be able to reach it.</td></tr>
+<tr><td><code>resources</code></td><td>CPU and memory request/limit example. Tune using actual flow load and IBM sizing guidance.</td></tr></table>
+<div class="warn"><b>Do not apply the sample unchanged.</b> The license ID and license-use string must match your IBM entitlement. The BAR URL must be a real URL. Your installed CRD may require additional settings, such as pull-secret/configuration references, and your organisation may require TLS, secret, tracing and security settings. Validate the resource with your platform administrator and the matching IBM documentation.</div>
+<h3>Step 7.3 — Validate and apply</h3><pre># Validate the YAML structure against the Kubernetes API without saving it
+kubectl apply --dry-run=server -f ace-runtime.yaml
+
+# Create the IntegrationRuntime and ask the IBM Operator to reconcile it
+kubectl apply -f ace-runtime.yaml
+
+# Watch the IntegrationRuntime object
+kubectl get integrationruntime customer-api -n ace-lab -w</pre>
+<h3>Step 7.4 — Watch the Pods and events</h3><pre># List Pods and see whether they become Ready
+kubectl get pods -n ace-lab -o wide
+
+# Watch Pod status changes live
+kubectl get pods -n ace-lab -w
+
+# List Services created for the runtime
+kubectl get services -n ace-lab
+
+# Inspect the IntegrationRuntime details and status conditions
+kubectl describe integrationruntime customer-api -n ace-lab
+
+# Read the latest events to identify image pull, scheduling or configuration errors
+kubectl get events -n ace-lab --sort-by=.metadata.creationTimestamp</pre>
+<p>Wait for the runtime Pod to show <code>Running</code> and its Ready count to show <code>1/1</code> (or the requested replica count). A Pod can be Running but not Ready; investigate readiness conditions before sending traffic.</p></section>
+<section id="test"><h2>8. Access and test the ACE endpoint</h2>
+<p>The Operator normally creates Services for the runtime. The exact Service name, port and ingress configuration depend on the installed Operator version and your runtime settings. Do not guess a service name or expose an admin port publicly.</p>
+<h3>Step 8.1 — Discover the generated Service and ports</h3><pre># List Services and their ports in the ACE namespace
+kubectl get services -n ace-lab
+
+# Show labels and selectors for a selected Service
+kubectl describe service YOUR_ACE_SERVICE_NAME -n ace-lab
+
+# Show the Pods selected by the Service
+kubectl get pods -n ace-lab --show-labels</pre>
+<h3>Step 8.2 — Use port-forward for a safe first test</h3><pre># Forward a local workstation port to the ACE Service port.
+# Replace the Service name and target port with values from kubectl get services.
+kubectl port-forward service/YOUR_ACE_SERVICE_NAME 7800:7800 -n ace-lab</pre>
+<p>Keep that terminal open. In a second terminal, call the actual HTTP endpoint and path configured in your ACE flow:</p>
+<pre># Send a sample HTTP request to the locally forwarded endpoint.
+# Replace /YOUR_FLOW_PATH and JSON fields with the API contract of your flow.
+curl -i -X POST "http://localhost:7800/YOUR_FLOW_PATH" \
+  -H "Content-Type: application/json" \
+  -d '{"customerId":"C1001","action":"validate"}</pre>
+<p>A successful HTTP response proves the request reached the flow and the flow returned a response. The expected status code and body depend on how your flow is designed.</p>
+<h3>Step 8.3 — Expose it outside the cluster</h3>
+<p>For team or production access, ask the platform team to configure an approved ingress controller or API gateway (for example Kong), DNS hostname, TLS certificate, authentication, rate limits and network policies. Create an Ingress only after confirming the actual Service name and port. Do not expose ACE administrative interfaces directly to the public internet.</p>
+<h3>Step 8.4 — Add MQ or backend connectivity</h3>
+<p>After the simple HTTP flow works, add the IBM MQ connection. Create the required ACE policy/configuration and credentials securely; confirm DNS, network route, firewall, queue manager listener, channel authentication, TLS certificates and authorization. Test MQ connectivity from the runtime network before debugging the message flow itself.</p></section>
+<section id="ops"><h2>9. Everyday operations — useful commands and what they do</h2>
+<pre># List all resources in the ACE namespace
+kubectl get all -n ace-lab
+
+# Show the ACE runtime custom resource and its status
+kubectl get integrationruntime -n ace-lab
+
+# Describe a Pod to inspect scheduling, probes, volumes and events
+kubectl describe pod YOUR_POD_NAME -n ace-lab
+
+# Read logs from the ACE runtime container
+kubectl logs YOUR_POD_NAME -n ace-lab
+
+# Follow new log lines continuously
+kubectl logs -f YOUR_POD_NAME -n ace-lab
+
+# If the container restarted, read logs from its previous instance
+kubectl logs YOUR_POD_NAME -n ace-lab --previous
+
+# Open a shell inside the runtime container, if the image and security policy allow it
+kubectl exec -it YOUR_POD_NAME -n ace-lab -- sh
+
+# Display CPU and memory use (requires metrics-server)
+kubectl top pods -n ace-lab
+
+# Apply a changed IntegrationRuntime definition
+kubectl apply -f ace-runtime.yaml
+
+# Watch the rollout of a generated Deployment, if the Operator creates one
+kubectl get deployments -n ace-lab -w
+
+# Remove the IntegrationRuntime custom resource (this also causes its managed resources to be removed)
+kubectl delete -f ace-runtime.yaml</pre>
+<div class="warn">Do not manually edit or delete Operator-managed Deployments/Pods as your normal deployment method. Change the IntegrationRuntime custom resource or its supported configuration instead; the Operator is responsible for reconciling the generated resources.</div></section>
+<section id="trouble"><h2>10. Troubleshooting — start with the symptom</h2>
+<table><tr><th>Symptom</th><th>First commands</th><th>Likely areas to check</th></tr>
+<tr><td>Pod is <code>Pending</code></td><td><code>kubectl describe pod ...</code></td><td>Insufficient CPU/memory, node selectors, taints/tolerations, PVC or scheduling constraints.</td></tr>
+<tr><td><code>ImagePullBackOff</code></td><td><code>kubectl describe pod ...</code></td><td>Wrong registry secret, invalid entitlement key, wrong image reference, network access to registry.</td></tr>
+<tr><td><code>CrashLoopBackOff</code></td><td><code>kubectl logs POD --previous ...</code></td><td>ACE startup/configuration error, license issue, invalid BAR, missing configuration or memory pressure.</td></tr>
+<tr><td>Pod Running but not Ready</td><td><code>kubectl describe pod ...</code></td><td>Readiness probe failing, flow not initialized, dependency unavailable, wrong health endpoint/port.</td></tr>
+<tr><td>Runtime not created</td><td><code>kubectl describe integrationruntime ...</code></td><td>CRD schema validation, unsupported version, invalid license, Operator not healthy, BAR URL inaccessible.</td></tr>
+<tr><td>HTTP 404</td><td>ACE logs + curl URL</td><td>Wrong flow path, API not deployed, BAR missing or listener/path mismatch.</td></tr>
+<tr><td>HTTP 401 / 403</td><td>Gateway and ACE security logs</td><td>Authentication or authorization policy, token, client identity or role permissions.</td></tr>
+<tr><td>HTTP 502 / 503</td><td>Ingress logs + Service + Pod status</td><td>Bad upstream Service/port, no ready endpoints, connection refused or Pod unavailable.</td></tr>
+<tr><td>HTTP 504</td><td>Ingress, ACE and backend logs</td><td>Slow backend, timeout mismatch, network delay, blocked MQ/API call.</td></tr>
+<tr><td>MQ connection fails</td><td>ACE logs + MQ channel status</td><td>DNS, firewall, listener, channel, TLS trust, CHLAUTH, credentials, queue permissions.</td></tr></table>
+<h3>Useful diagnostic sequence</h3><pre># 1. Check the IntegrationRuntime status
+kubectl describe integrationruntime customer-api -n ace-lab
+
+# 2. Check Pod state and node placement
+kubectl get pods -n ace-lab -o wide
+
+# 3. Inspect why a Pod is not starting or becoming Ready
+kubectl describe pod YOUR_POD_NAME -n ace-lab
+
+# 4. Read current ACE logs
+kubectl logs YOUR_POD_NAME -n ace-lab
+
+# 5. Read logs from the previous crashed container
+kubectl logs YOUR_POD_NAME -n ace-lab --previous
+
+# 6. Check the latest Kubernetes events
+kubectl get events -n ace-lab --sort-by=.metadata.creationTimestamp
+
+# 7. Confirm Service and endpoints exist
+kubectl get services,endpoints -n ace-lab</pre></section>
+<section id="sequence"><h2>11. Deployment sequence to remember</h2>
+<ol><li>Prepare a supported Kubernetes cluster and administrator access.</li><li>Create the namespace(s).</li><li>Install and verify certificate management prerequisites.</li><li>Install the IBM App Connect Operator with a compatible Helm chart.</li><li>Verify the IntegrationRuntime CRD exists.</li><li>Build and test your ACE application in Toolkit.</li><li>Build the BAR file and publish it to a location reachable by the cluster.</li><li>Create the IBM registry pull secret using your own entitlement key.</li><li>Create and validate the IntegrationRuntime YAML.</li><li>Apply it and wait for the ACE runtime Pod to become Ready.</li><li>Discover the generated Service and test with port-forward.</li><li>Configure ingress/API gateway, TLS, authentication and backend connectivity.</li><li>Monitor logs, metrics, events and runtime status.</li></ol>
+<div class="success"><b>Beginner milestone:</b> Do not add MQ, Kong, TLS, multiple replicas and production policies all at once. First prove that one simple ACE HTTP flow runs in one ACE runtime Pod. Then add one dependency at a time. This makes failures much easier to locate.</div></section>
+<section id="ace-mq-flow"><h2>13. Complete ACE Toolkit + IBM MQ solution: build, test, deploy and operate</h2>
+<p>This is the main hands-on example. An upstream order application places JSON on an IBM MQ queue. An ACE message flow reads the message, validates it, adds processing metadata, and writes a successful message to another queue. A controlled error path sends handled failures to an error queue. The same tested BAR artifact is promoted from DEV through TEST/UAT into PROD; environment-specific connection details and credentials are supplied separately.</p>
+<div class="success"><b>Example application:</b> <code>OrderIntakeApp</code> · Flow <code>OrderIntakeFlow</code> · MQ input <code>ORDERS.IN</code> · success queue <code>ORDERS.PROCESSED</code> · error queue <code>ORDERS.ERROR</code> · queue manager example <code>QM.ORDERS.01</code>.</div>
+<div class="warn"><b>Version and support boundary:</b> This chapter uses the IBM App Connect Operator 12.0.x / SC2 documentation and the <code>IntegrationRuntime</code> custom resource. IBM states that IntegrationRuntime is available when the selected runtime version resolves to 12.0.7.0-r1 or later. The 12.0.x Kubernetes documentation lists supported Kubernetes versions and x86-64 Linux requirements; confirm the exact current compatibility matrix, license and Operator chart version before using this in a real cluster. Do not mix ACE 12.0.x instructions with Operator 13.x/SC3 or continuous-delivery documentation. For the published 12.0.x Kubernetes SC2 matrix, IBM lists Kubernetes 1.27.x–1.29.x and Linux x86-64; check the current branch and support lifecycle before selecting a cluster.</div>
+<h3>13.1 Production architecture — build pipeline, Kubernetes runtime and remote MQ</h3>
+<p>This is a queue-driven integration. Notice the important network direction: ACE Pods initiate IBM MQ client connections to the remote queue manager's listener. MQ does <b>not</b> send a network request to a Kubernetes Service for an MQInput flow. A Kubernetes Service is relevant for exposing HTTP/API flows, not for the MQInput consumer connection shown here.</p>
+<div class="diagram"><svg aria-label="Detailed production architecture: source control and CI build BAR, artifact repository, IBM App Connect Operator and IntegrationRuntime in Kubernetes, ACE runtime pods connecting as MQ clients to remote IBM MQ queue manager over TLS, success and error queues, monitoring" role="img" viewbox="0 0 1240 760">
+<defs><marker id="pArr" markerheight="10" markerwidth="10" orient="auto" refx="8" refy="3"><path d="M0 0 L9 3 L0 6" fill="none" stroke="#65d9e8" stroke-width="1.6"></path></marker><marker id="pGreen" markerheight="10" markerwidth="10" orient="auto" refx="8" refy="3"><path d="M0 0 L9 3 L0 6" fill="none" stroke="#8ee0b6" stroke-width="1.6"></path></marker><marker id="pRed" markerheight="10" markerwidth="10" orient="auto" refx="8" refy="3"><path d="M0 0 L9 3 L0 6" fill="none" stroke="#ff9292" stroke-width="1.6"></path></marker></defs>
+<!-- delivery lane -->
+<rect fill="#111d32" height="125" rx="16" stroke="#657aa1" stroke-width="2" width="1204" x="18" y="25"></rect><text class="st" x="38" y="52">SOFTWARE DELIVERY / RELEASE LANE</text>
+<rect class="node4" height="62" rx="10" width="180" x="45" y="68"></rect><text class="st" text-anchor="middle" x="135" y="94">ACE Toolkit + Git</text><text class="sub" text-anchor="middle" x="135" y="115">ESQL • flow • policy project</text>
+<rect class="node" height="62" rx="10" width="190" x="280" y="68"></rect><text class="st" text-anchor="middle" x="375" y="94">CI build + tests</text><text class="sub" text-anchor="middle" x="375" y="115">Build BAR • scan • test</text>
+<rect class="node3" height="62" rx="10" width="190" x="525" y="68"></rect><text class="st" text-anchor="middle" x="620" y="94">Artifact repository</text><text class="sub" text-anchor="middle" x="620" y="115">Versioned / immutable BAR</text>
+<rect class="node2" height="62" rx="10" width="190" x="770" y="68"></rect><text class="st" text-anchor="middle" x="865" y="94">Release approval</text><text class="sub" text-anchor="middle" x="865" y="115">DEV → TEST → UAT → PROD</text>
+<rect class="node4" height="62" rx="10" width="180" x="1015" y="68"></rect><text class="st" text-anchor="middle" x="1105" y="94">Production change</text><text class="sub" text-anchor="middle" x="1105" y="115">CAB / runbook / rollback</text>
+<path class="arr" d="M225 99 H280 M470 99 H525 M715 99 H770 M960 99 H1015" marker-end="url(#pArr)"></path>
+<!-- cluster boundary -->
+<rect fill="#0e1a2c" height="530" rx="18" stroke="#5a7da8" stroke-width="2.2" width="660" x="270" y="185"></rect><text class="st" x="295" y="216">KUBERNETES PRODUCTION CLUSTER — namespace: ace-prod</text>
+<rect class="node4" height="78" rx="11" width="570" x="315" y="238"></rect><text class="st" text-anchor="middle" x="600" y="268">IBM App Connect Operator</text><text class="sub" text-anchor="middle" x="600" y="291">Watches IntegrationRuntime CR • reconciles Pods, Services, configs</text>
+<rect class="node3" height="74" rx="11" width="570" x="315" y="337"></rect><text class="st" text-anchor="middle" x="600" y="366">IntegrationRuntime: order-intake-prod</text><text class="sub" text-anchor="middle" x="600" y="389">ACE version • BAR URL • license • replicas • configurations • resources</text>
+<path class="arr" d="M600 316 V337" marker-end="url(#pArr)"></path>
+<rect fill="#102a2b" height="168" rx="13" stroke="#63d8b1" stroke-width="2" width="570" x="315" y="430"></rect><text class="st" text-anchor="middle" x="600" y="456">ACE Integration Runtime Pods (managed by Operator)</text>
+<rect class="node2" height="100" rx="10" width="235" x="340" y="474"></rect><text class="st" text-anchor="middle" x="457" y="500">ACE Pod A</text><text class="sub" text-anchor="middle" x="457" y="522">OrderIntakeFlow</text><text class="sub" text-anchor="middle" x="457" y="543">MQInput → Compute → MQOutput</text><text class="sub" text-anchor="middle" x="457" y="562">MQ policies + credentials</text>
+<rect class="node2" height="100" rx="10" width="235" x="625" y="474"></rect><text class="st" text-anchor="middle" x="742" y="500">ACE Pod B</text><text class="sub" text-anchor="middle" x="742" y="522">Same BAR / flow version</text><text class="sub" text-anchor="middle" x="742" y="543">Concurrent queue consumer</text><text class="sub" text-anchor="middle" x="742" y="562">MQ policies + credentials</text>
+<path class="arr" d="M600 411 V430" marker-end="url(#pArr)"></path>
+<rect class="node" height="68" rx="11" width="570" x="315" y="620"></rect><text class="st" text-anchor="middle" x="600" y="647">ACE configurations / Kubernetes secrets</text><text class="sub" text-anchor="middle" x="600" y="670">setdbparms • TLS trust • BAR authentication • environment-specific policy/config</text>
+<path class="arr2" d="M457 574 V620 M742 574 V620" marker-end="url(#pGreen)"></path>
+<!-- external MQ zone -->
+<rect fill="#191c2c" height="530" rx="18" stroke="#c59a5b" stroke-width="2.2" width="250" x="970" y="185"></rect><text class="st" x="995" y="216">IBM MQ PLATFORM</text>
+<rect class="node3" height="62" rx="10" width="200" x="995" y="245"></rect><text class="st" text-anchor="middle" x="1095" y="270">MQ Listener</text><text class="sub" text-anchor="middle" x="1095" y="291">TCP 1414 / TLS</text>
+<rect class="node3" height="72" rx="10" width="200" x="995" y="331"></rect><text class="st" text-anchor="middle" x="1095" y="357">QM.ORDERS.01</text><text class="sub" text-anchor="middle" x="1095" y="381">SVRCONN channel + CHLAUTH</text>
+<rect class="node" height="60" rx="10" width="200" x="995" y="428"></rect><text class="st" text-anchor="middle" x="1095" y="452">ORDERS.IN</text><text class="sub" text-anchor="middle" x="1095" y="473">Input / trigger queue</text>
+<rect class="node2" height="60" rx="10" width="200" x="995" y="505"></rect><text class="st" text-anchor="middle" x="1095" y="529">ORDERS.PROCESSED</text><text class="sub" text-anchor="middle" x="1095" y="550">Successful output</text>
+<rect class="node3" height="60" rx="10" width="200" x="995" y="582"></rect><text class="st" text-anchor="middle" x="1095" y="606">ORDERS.ERROR</text><text class="sub" text-anchor="middle" x="1095" y="627">Handled business / tech errors</text>
+<rect class="node4" height="42" rx="9" width="200" x="995" y="657"></rect><text class="st" text-anchor="middle" x="1095" y="683">BOQ / DLQ (poison)</text>
+<!-- ACE to MQ client connections -->
+<path class="arr" d="M860 510 H950 V276 H995" marker-end="url(#pArr)"></path><text class="sub" transform="rotate(-90 950 465)" x="950" y="465">ACE-initiated MQ client session (TLS)</text>
+<!-- MQ logical arrows -->
+<path class="arr" d="M1095 403 V428" marker-end="url(#pArr)"></path><path class="arr2" d="M1095 488 V505" marker-end="url(#pGreen)"></path><path d="M1095 565 V582" fill="none" marker-end="url(#pRed)" stroke="#ff9292" stroke-dasharray="7 5" stroke-width="2.3"></path><path d="M1095 642 V657" fill="none" marker-end="url(#pRed)" stroke="#ff9292" stroke-dasharray="7 5" stroke-width="2.3"></path>
+<!-- external producers and consumers -->
+<rect class="node" height="88" rx="12" width="210" x="20" y="285"></rect><text class="st" text-anchor="middle" x="125" y="315">Order producer</text><text class="sub" text-anchor="middle" x="125" y="338">Put message to ORDERS.IN</text><text class="sub" text-anchor="middle" x="125" y="357">persistent / agreed format</text>
+<path class="arr" d="M230 329 H250 V458 H995" marker-end="url(#pArr)"></path><text class="sub" x="245" y="445">MQ client put</text>
+<rect class="node2" height="88" rx="12" width="210" x="20" y="485"></rect><text class="st" text-anchor="middle" x="125" y="515">Downstream consumer</text><text class="sub" text-anchor="middle" x="125" y="538">Reads ORDERS.PROCESSED</text><text class="sub" text-anchor="middle" x="125" y="557">business processing</text>
+<path class="arr2" d="M995 535 H950 V529 H230" marker-end="url(#pGreen)"></path>
+<text class="sub" text-anchor="middle" x="600" y="741">Monitoring: ACE logs/metrics + Kubernetes events + MQ queue depth/channel status + centralized alerts</text>
+<path class="arr2" d="M575 510 H940 V276 H995" marker-end="url(#pGreen)"></path><text class="sub" x="770" y="604">Each replica initiates its own MQ client connection; MQGET retrieves messages from the input queue.</text></svg></div>
+<div class="note"><b>How to read this:</b> Git/CI produces a BAR. The release process promotes that same BAR. The IBM Operator reads the IntegrationRuntime custom resource and creates the ACE runtime Pods. Each ACE Pod uses the MQ client library and its MQEndpoint policy to connect outward to the MQ listener. MQInput consumes from <code>ORDERS.IN</code>; MQOutput puts to <code>ORDERS.PROCESSED</code>. Error and poison-message handling are separate paths.</div>
+<h3>13.2 Message-flow diagram — exact ACE nodes and terminals</h3>
+<div class="diagram"><svg aria-label="ACE message flow showing MQInput Out to validation Compute to MQOutput success, Catch to error Compute and MQOutput, Failure terminal to poison handling" role="img" viewbox="0 0 1160 550">
+<defs><marker id="fArr" markerheight="10" markerwidth="10" orient="auto" refx="8" refy="3"><path d="M0 0 L9 3 L0 6" fill="none" stroke="#65d9e8" stroke-width="1.6"></path></marker><marker id="fErr" markerheight="10" markerwidth="10" orient="auto" refx="8" refy="3"><path d="M0 0 L9 3 L0 6" fill="none" stroke="#ff9292" stroke-width="1.6"></path></marker></defs>
+<rect class="node3" height="105" rx="12" width="180" x="20" y="205"></rect><text class="st" text-anchor="middle" x="110" y="238">MQInput</text><text class="sub" text-anchor="middle" x="110" y="263">Queue: ORDERS.IN</text><text class="sub" text-anchor="middle" x="110" y="285">Transaction mode: Yes</text>
+<rect class="node2" height="105" rx="12" width="190" x="280" y="205"></rect><text class="st" text-anchor="middle" x="375" y="238">Compute</text><text class="sub" text-anchor="middle" x="375" y="263">Validate required fields</text><text class="sub" text-anchor="middle" x="375" y="285">Build output JSON</text>
+<rect class="node4" height="105" rx="12" width="190" x="550" y="205"></rect><text class="st" text-anchor="middle" x="645" y="238">MQOutput</text><text class="sub" text-anchor="middle" x="645" y="263">ORDERS.PROCESSED</text><text class="sub" text-anchor="middle" x="645" y="285">Transaction: Automatic</text>
+<rect class="node" height="105" rx="12" width="300" x="820" y="205"></rect><text class="st" text-anchor="middle" x="970" y="238">Downstream consumer</text><text class="sub" text-anchor="middle" x="970" y="263">Reads accepted order</text><text class="sub" text-anchor="middle" x="970" y="285">Idempotency / business processing</text>
+<path class="arr" d="M200 257 H280" marker-end="url(#fArr)"></path><text class="sub" text-anchor="middle" x="238" y="240">Out</text><path class="arr" d="M470 257 H550" marker-end="url(#fArr)"></path><path class="arr2" d="M740 257 H820" marker-end="url(#fArr)"></path>
+<rect class="node3" height="95" rx="12" width="190" x="280" y="385"></rect><text class="st" text-anchor="middle" x="375" y="417">Error Compute</text><text class="sub" text-anchor="middle" x="375" y="441">Sanitized error envelope</text><text class="sub" text-anchor="middle" x="375" y="461">No secrets / sensitive data</text>
+<rect class="node3" height="95" rx="12" width="190" x="550" y="385"></rect><text class="st" text-anchor="middle" x="645" y="417">MQOutput</text><text class="sub" text-anchor="middle" x="645" y="441">ORDERS.ERROR</text><text class="sub" text-anchor="middle" x="645" y="461">Handled error message</text>
+<path d="M110 310 V432 H280" fill="none" marker-end="url(#fErr)" stroke="#ff9292" stroke-dasharray="8 6" stroke-width="2.5"></path><text class="sub" x="130" y="407">Catch</text><path d="M470 432 H550" fill="none" marker-end="url(#fErr)" stroke="#ff9292" stroke-dasharray="8 6" stroke-width="2.5"></path>
+<rect class="node4" height="95" rx="12" width="300" x="820" y="385"></rect><text class="st" text-anchor="middle" x="970" y="417">Failure terminal / MQ BOQ / DLQ</text><text class="sub" text-anchor="middle" x="970" y="441">Backout threshold exceeded</text><text class="sub" text-anchor="middle" x="970" y="461">Only if configured and not handled</text>
+<path d="M110 310 V520 H790 V432 H820" fill="none" marker-end="url(#fErr)" stroke="#ff9292" stroke-dasharray="6 5" stroke-width="2.2"></path><text class="sub" x="440" y="514">Failure terminal (for backout threshold / retrieval failure)</text>
+<text class="st" text-anchor="middle" x="580" y="70">Successful path: read → validate/transform → put output → commit unit of work</text><text class="sub" text-anchor="middle" x="580" y="98">Catch path: downstream exception → error handler → error queue (if handled successfully, input can commit)</text><text class="sub" text-anchor="middle" x="580" y="535">If an exception is not handled, transactional input is rolled back and retried; after threshold, Failure / BOQ / DLQ handling applies.</text>
+</svg></div>
+<div class="warn"><b>Transaction rule:</b> For the example, set MQInput Transaction mode to <code>Yes</code>. Set MQOutput Transaction mode to <code>Automatic</code> so it participates in an already active transaction. If the flow successfully puts the output, the input get and output put can commit together under the supported MQ transaction model. If processing fails and the exception is not handled, the input can be rolled back and retried. This is not a blanket guarantee for arbitrary external databases, multiple queue managers or non-transactional services. Test the actual topology and coordination mode.</div>
+<h3>13.3 Define the business contract before opening Toolkit</h3>
+<table><tr><th>Item</th><th>Example</th><th>Meaning</th></tr>
+<tr><td>Queue manager</td><td><code>QM.ORDERS.01</code></td><td>MQ manager hosting the queues and listener.</td></tr><tr><td>Input queue</td><td><code>ORDERS.IN</code></td><td>Producer puts incoming order JSON here.</td></tr><tr><td>Success queue</td><td><code>ORDERS.PROCESSED</code></td><td>ACE puts validated/transformed messages here.</td></tr><tr><td>Error queue</td><td><code>ORDERS.ERROR</code></td><td>Flow sends deliberately handled business/technical errors here.</td></tr><tr><td>Backout queue</td><td><code>ORDERS.BACKOUT</code></td><td>Queue configured for messages that exceed the retry/backout threshold.</td></tr><tr><td>DLQ</td><td>Queue-manager DLQ</td><td>Last-resort undeliverable message destination when applicable.</td></tr><tr><td>SVRCONN channel</td><td><code>ACE.ORDERS.SVRCONN</code></td><td>Dedicated MQ client channel for ACE; protected by CHLAUTH and TLS.</td></tr></table>
+<p>Example input message (the producer and ACE must agree on this contract):</p>
+<pre>{
+  "orderId": "ORD-100045",
+  "customerId": "CUST-204",
+  "amount": 2499.50,
+  "currency": "INR",
+  "items": [
+    { "sku": "SKU-100", "quantity": 2 }
+  ]
+}</pre>
+<h3>13.4 MQ administrator: create queues and configure a secure client endpoint</h3>
+<p>These commands are run by the MQ administrator on the MQ server. They are a lab template, not a complete production security configuration. Production MQ access requires the MQ team to create the listener, dedicated SVRCONN channel, CHLAUTH/CONNAUTH rules, TLS certificates/cipher policy, application identity and least-privilege queue authorities.</p>
+<pre># SHELL COMMAND — run on the MQ server only if the queue manager is not already running.
+strmqm QM.ORDERS.01
+
+# SHELL COMMAND — open MQSC for this queue manager.
+runmqsc QM.ORDERS.01</pre>
+<p>After <code>runmqsc</code> opens, enter the following MQSC commands inside the MQSC prompt (do not paste these into the shell prompt):</p>
+<pre>* Create the backout queue before referring to it from the input queue.
+DEFINE QLOCAL(ORDERS.BACKOUT) DEFPSIST(YES) MAXDEPTH(10000)
+
+* Create the producer-to-ACE input queue and configure its backout policy.
+DEFINE QLOCAL(ORDERS.IN) DEFPSIST(YES) MAXDEPTH(50000) BOTHRESH(5) BOQNAME(ORDERS.BACKOUT)
+
+* Create the success destination queue.
+DEFINE QLOCAL(ORDERS.PROCESSED) DEFPSIST(YES) MAXDEPTH(50000)
+
+* Create a handled-error queue for the flow's Catch route.
+DEFINE QLOCAL(ORDERS.ERROR) DEFPSIST(YES) MAXDEPTH(10000)
+
+* Check the queue attributes, including BOTHRESH and BOQNAME.
+DISPLAY QLOCAL(ORDERS.IN) ALL
+DISPLAY QLOCAL(ORDERS.PROCESSED) ALL
+DISPLAY QLOCAL(ORDERS.ERROR) ALL
+DISPLAY QLOCAL(ORDERS.BACKOUT) ALL
+
+* Exit MQSC.
+END</pre>
+<p>MQSC listener/channel example (the MQ administrator must choose the correct port, TLS cipher and authentication policy):</p>
+<pre>* Example listener definition; use your organisation's assigned port.
+DEFINE LISTENER(ACE.LISTENER) TRPTYPE(TCP) PORT(1414) CONTROL(QMGR)
+
+* Define a dedicated client channel. Do not set an unrestricted MCAUSER.
+DEFINE CHANNEL(ACE.ORDERS.SVRCONN) CHLTYPE(SVRCONN) TRPTYPE(TCP)
+
+* Start the listener now.
+START LISTENER(ACE.LISTENER)
+
+* Display listener and channel definitions.
+DISPLAY LISTENER(ACE.LISTENER) ALL
+DISPLAY CHANNEL(ACE.ORDERS.SVRCONN) ALL
+
+* Exit MQSC.
+END</pre>
+<div class="warn">A production MQ administrator must also configure CHLAUTH rules to map/restrict the client identity, CONNAUTH as required, TLS on the channel (including the chosen SSLCIPH and certificate DN rules), firewall allow-listing from the Kubernetes worker/Pod network, and authorities for connect/inq/get on <code>ORDERS.IN</code> plus put on <code>ORDERS.PROCESSED</code> and <code>ORDERS.ERROR</code>. Do not disable CHLAUTH, use a privileged MQ administrator ID, or expose port 1414 publicly. The example channel definition above is not production-secure by itself.</div>
+<h4>MQ operational commands</h4>
+<pre># SHELL — show queue-manager status.
+dspmq -m QM.ORDERS.01
+
+# SHELL — open MQSC for inspection.
+runmqsc QM.ORDERS.01</pre>
+<pre>* MQSC — display active listener and channel status.
+DISPLAY LSSTATUS(ACE.LISTENER) ALL
+DISPLAY CHSTATUS(ACE.ORDERS.SVRCONN) ALL
+
+* MQSC — inspect current queue depths.
+DISPLAY QSTATUS(ORDERS.IN) TYPE(QUEUE) CURDEPTH IPPROCS OPPROCS
+DISPLAY QSTATUS(ORDERS.PROCESSED) TYPE(QUEUE) CURDEPTH IPPROCS OPPROCS
+DISPLAY QSTATUS(ORDERS.ERROR) TYPE(QUEUE) CURDEPTH IPPROCS OPPROCS
+DISPLAY QSTATUS(ORDERS.BACKOUT) TYPE(QUEUE) CURDEPTH IPPROCS OPPROCS
+END</pre>
+<h3>13.5 Create the ACE Toolkit workspace and application</h3>
+<ol><li>Open <b>IBM App Connect Enterprise Toolkit 12</b>. Select a workspace folder, for example <code>~/ace-workspaces/OrderIntegration</code>. This is the local development workspace.</li><li>In the <b>Application Development</b> view, right-click an empty area and choose <b>New → Application</b>. Name it <code>OrderIntakeApp</code>.</li><li>Right-click <code>OrderIntakeApp</code> → <b>New → Message Flow</b>. Name the flow <code>OrderIntakeFlow</code>.</li><li>Open the flow editor. The palette appears beside the canvas. Drag nodes from the palette onto the canvas.</li><li>From <b>IBM MQ</b>, drag an <b>MQInput</b> node. From <b>Transformation</b>, drag a <b>Compute</b> node. From <b>IBM MQ</b>, drag an <b>MQOutput</b> node.</li><li>Connect <b>MQInput Out → Compute In → MQOutput In</b>. Save with <code>Cmd+S</code> / <code>Ctrl+S</code>.</li><li>Later, add a second Compute and MQOutput for the <b>Catch</b> terminal error path. The MQInput node also has a <b>Failure</b> terminal for backout-threshold/retrieval failure handling.</li></ol>
+<h3>13.6 Configure MQInput — exact Toolkit properties</h3>
+<p>Click the MQInput node, open the <b>Properties</b> view, and set the following. The actual tab names can vary slightly with Toolkit fix pack; use the field help icon in Toolkit to confirm each field.</p>
+<table><tr><th>Properties tab / field</th><th>Example value</th><th>Why it matters</th></tr>
+<tr><td>Description → Node name</td><td><code>ReadIncomingOrder</code></td><td>Readable name in the flow.</td></tr><tr><td>Basic → Queue name</td><td><code>ORDERS.IN</code></td><td>Queue that ACE consumes from.</td></tr><tr><td>MQ Connection → Connection</td><td><code>MQ client connection properties</code></td><td>ACE connects over TCP to a remote queue manager.</td></tr><tr><td>MQ Connection → Destination queue manager name</td><td><code>QM.ORDERS.01</code></td><td>Remote queue-manager name.</td></tr><tr><td>MQ Connection → Queue manager host name</td><td><code>mq-orders.prod.example.net</code></td><td>DNS name of MQ host / listener.</td></tr><tr><td>MQ Connection → Listener port number</td><td><code>1414</code> (example)</td><td>TCP listener port assigned by MQ team.</td></tr><tr><td>MQ Connection → Channel name</td><td><code>ACE.ORDERS.SVRCONN</code></td><td>Dedicated client channel.</td></tr><tr><td>Input Message Parsing → Message domain</td><td><code>JSON</code></td><td>Parse JSON body to <code>InputRoot.JSON.Data</code>.</td></tr><tr><td>Advanced → Transaction mode</td><td><code>Yes</code></td><td>Receive input under syncpoint / transactional control.</td></tr><tr><td>Policy → Policy</td><td><code>{MQPolicies}:MQ_ORDERS_PROD</code></td><td>Recommended: move environment connection values into policy.</td></tr><tr><td>MQ Connection / Security → Security identity</td><td><code>ACE_ORDERS_MQ_ID</code></td><td>References credentials configured with setdbparms; do not store password in the flow.</td></tr><tr><td>MQ Connection / SSL</td><td>Use SSL = enabled, peer name/cipher per MQ PKI design</td><td>Encrypt and authenticate the client connection when TLS is required.</td></tr></table>
+<div class="note">If you attach an MQEndpoint policy, policy values override corresponding connection properties on the node. The policy must be deployed before the flow starts. IBM documents the qualified policy reference as <code>{policyProjectName}:policyName</code>.</div>
+<h3>13.7 Create the MQEndpoint policy project and policies</h3>
+<ol><li>In Application Development, right-click and select <b>New → Policy Project</b>. Name it <code>MQPolicies</code>.</li><li>Right-click <code>MQPolicies</code> → <b>New → Policy</b>. Select policy type <b>MQEndpoint</b>. Name it <code>MQ_ORDERS_PROD</code>.</li><li>Set the policy's connection type to <b>Client</b>. Configure the queue manager name, MQ host, listener port and channel exactly as supplied by the MQ administrator.</li><li>Configure reconnect behavior according to the queue manager high-availability design. Do not assume automatic reconnect is appropriate for every flow/order requirement.</li><li>Configure the security identity name <code>ACE_ORDERS_MQ_ID</code> if the MQ channel requires username/password authentication. Configure TLS settings and trust material using the supported ACE configuration mechanism and your PKI team's certificate chain.</li><li>For this example, both MQInput and MQOutput use the same queue manager and can reference the same policy if the connection properties are identical. If the output goes to another queue manager, create a separate policy.</li><li>Return to MQInput → <b>Policy</b> tab → Policy field, and enter <code>{MQPolicies}:MQ_ORDERS_PROD</code>. Set the same policy on MQOutput if appropriate.</li><li>Save the application and policy project. Include both in the BAR file.</li></ol>
+<h3>13.8 Configure Compute and add ESQL</h3>
+<ol><li>Select the Compute node and rename it <code>ValidateAndTransformOrder</code>.</li><li>Right-click the node and choose <b>Open ESQL</b>. Toolkit creates or opens the ESQL file and the module associated with this node.</li><li>Open the generated ESQL module and use the following as a simple learning example. The module name must match the Compute node's selected ESQL module property.</li></ol>
+<pre>CREATE COMPUTE MODULE OrderIntakeFlow_ValidateAndTransformOrder
+  CREATE FUNCTION Main() RETURNS BOOLEAN
+  BEGIN
+    -- Copy message-level properties such as CCSID and encoding.
+    SET OutputRoot.Properties = InputRoot.Properties;
+
+    -- Validate the two mandatory business identifiers.
+    IF COALESCE(InputRoot.JSON.Data.orderId, '') = '' THEN
+      THROW USER EXCEPTION
+        CATALOG 'BIPmsgs'
+        MESSAGE 2951
+        VALUES('Required field orderId is missing');
+    END IF;
+
+    IF COALESCE(InputRoot.JSON.Data.customerId, '') = '' THEN
+      THROW USER EXCEPTION
+        CATALOG 'BIPmsgs'
+        MESSAGE 2951
+        VALUES('Required field customerId is missing');
+    END IF;
+
+    -- Construct a fresh output JSON document.
+    SET OutputRoot.JSON.Data.orderId = InputRoot.JSON.Data.orderId;
+    SET OutputRoot.JSON.Data.customerId = InputRoot.JSON.Data.customerId;
+    SET OutputRoot.JSON.Data.amount = InputRoot.JSON.Data.amount;
+    SET OutputRoot.JSON.Data.currency = InputRoot.JSON.Data.currency;
+    SET OutputRoot.JSON.Data.items = InputRoot.JSON.Data.items;
+
+    -- Add fields owned by the integration layer.
+    SET OutputRoot.JSON.Data.processingStatus = 'ACCEPTED';
+    SET OutputRoot.JSON.Data.sourceSystem = 'ACE_ORDER_INTAKE';
+    SET OutputRoot.JSON.Data.receivedAt = CURRENT_TIMESTAMP;
+
+    -- Use the incoming MQ message ID as the outgoing correlation ID.
+    SET OutputRoot.MQMD.CorrelId = InputRoot.MQMD.MsgId;
+
+    RETURN TRUE;
+  END;
+END MODULE;</pre>
+<div class="warn"><b>Production code review:</b> This snippet demonstrates field mapping and a simple required-field check; it is not a full schema validator. Validate amount type/range, currency, items, maximum lengths and business rules. Add a JSON Schema / message model where appropriate. Confirm parser paths with a real test message. Decide whether output should preserve or replace MQMD fields such as persistence, expiry, format and correlation ID; do not copy headers blindly without a message contract.</div>
+<h3>13.9 Configure MQOutput — exact Toolkit properties</h3>
+<table><tr><th>Properties tab / field</th><th>Example value</th><th>Purpose</th></tr><tr><td>Description → Node name</td><td><code>WriteProcessedOrder</code></td><td>Readable node name.</td></tr><tr><td>Basic → Queue name</td><td><code>ORDERS.PROCESSED</code></td><td>Success destination.</td></tr><tr><td>MQ Connection</td><td>Same client queue manager connection or MQ policy</td><td>Connect to the queue manager hosting the destination.</td></tr><tr><td>Policy → Policy</td><td><code>{MQPolicies}:MQ_ORDERS_PROD</code></td><td>Use the policy created above if same endpoint.</td></tr><tr><td>Advanced → Transaction mode</td><td><code>Automatic</code></td><td>Participates in the existing input transaction.</td></tr></table>
+<p>Set the error MQOutput node to queue <code>ORDERS.ERROR</code> and use transaction mode <code>Automatic</code> when it is part of the same unit of work. The input get and output put should be tested as one transaction in the actual MQ topology.</p>
+<h3>13.10 Build the error path correctly: Catch versus Failure</h3>
+<ol><li>Add a Compute node named <code>BuildOrderError</code> and an MQOutput node named <code>WriteOrderError</code>.</li><li>Connect the MQInput node's <b>Catch</b> terminal to <code>BuildOrderError</code>, then connect it to <code>WriteOrderError</code>.</li><li>Set the error MQOutput queue to <code>ORDERS.ERROR</code>. Construct a diagnostic envelope containing a stable error code, timestamp, flow name, correlation/message ID and a safe summary. Include the original payload only if data classification and retention rules allow it.</li><li>Optionally connect the MQInput <b>Failure</b> terminal to a separate poison-message handler. This terminal is used when a message has exceeded the input queue's backout threshold or a retrieval failure is routed there.</li><li>Ensure the error-handling path itself cannot silently lose the message. If writing to the error queue fails, allow the transaction to roll back and use the MQ backout/DLQ design.</li></ol>
+<p><b>Important distinction:</b> Catch handles a downstream exception caught by MQInput. Failure is used for input/retrieval failure or when the queue's backout threshold is exceeded. If Catch is not connected and the flow is transactional, an unhandled downstream exception causes rollback/retry; after the threshold, Failure / backout handling applies. Defining a backout queue does not mean every application error is automatically copied there.</p><h4>Example ESQL for the handled error route</h4><p>In the error Compute node connected to MQInput Catch, create a compact error envelope. This example avoids copying raw exception internals or sensitive payload data into the error queue; extend it only after your data-classification review.</p><pre>CREATE COMPUTE MODULE OrderIntakeFlow_BuildOrderError
+  CREATE FUNCTION Main() RETURNS BOOLEAN
+  BEGIN
+    -- Preserve message properties needed by the output parser.
+    SET OutputRoot.Properties = InputRoot.Properties;
+
+    -- Create a compact JSON diagnostic envelope for ORDERS.ERROR.
+    SET OutputRoot.JSON.Data.errorCode = 'ORDER_PROCESSING_FAILED';
+    SET OutputRoot.JSON.Data.flowName = 'OrderIntakeFlow';
+    SET OutputRoot.JSON.Data.failedAt = CURRENT_TIMESTAMP;
+
+    -- Include the business key only if the field is present.
+    IF EXISTS(InputRoot.JSON.Data.orderId[]) THEN
+      SET OutputRoot.JSON.Data.orderId = InputRoot.JSON.Data.orderId;
+    END IF;
+
+    -- Keep the original MQ message ID as a binary MQMD correlation ID.
+    SET OutputRoot.MQMD.CorrelId = InputRoot.MQMD.MsgId;
+
+    RETURN TRUE;
+  END;
+END MODULE;</pre>
+<h3>13.11 Configure credentials and TLS for ACE-to-MQ</h3>
+<p>Do not put a password in ESQL, node properties, policy source committed to Git, BAR files or plain YAML. The node/policy references a security identity name. The ACE runtime receives the actual credential using a protected configuration.</p>
+<pre># Example setdbparms.txt content format only.
+# Create this file in a secure temporary location using your enterprise secret process.
+# The first token is the resource name; then MQ username; then password.
+# Do not commit the file or paste a real password into shell history.
+mq::ACE_ORDERS_MQ_ID MQ_ORDERS_APP_USER REPLACE_WITH_SECRET_PASSWORD</pre>
+<p>IBM's setdbparms configuration runs <code>mqsisetdbparms</code> commands when the runtime is deployed. For an MQ resource, the resource name format is <code>mq::securityIdentityName</code>. In the Dashboard, the configuration type is shown as <code>setdbparms.txt</code>; in the Kubernetes Configuration custom resource example, the type value is <code>setdbparms</code>. The Configuration and IntegrationRuntime must be in the same namespace.</p>
+<pre># Example only: encode the secure file content for the Configuration CR.
+# Use a protected terminal/session and do not write the clear password to logs.
+base64 &lt; setdbparms.txt | tr -d '\\n'
+
+# Restrict local file access while the file exists.
+chmod 600 setdbparms.txt</pre>
+<p>Place the resulting encoded value in the <code>spec.data</code> field of the Configuration resource (example in section 13.15), or create/import the configuration through the App Connect Dashboard. Retain the source securely because the Dashboard redacts the content after creation. For TLS, the MQ team supplies the CA chain and expected peer identity; create the supported ACE trust configuration/secret and reference it through the runtime configuration mechanism documented for the installed Operator. Verify TLS handshake and channel status with the MQ team.</p>
+<h3>13.12 Run the flow locally and test MQ connectivity</h3>
+<ol><li>Use a DEV queue manager, DEV channel and DEV credentials. Never point your local test flow at production queues.</li><li>Start the local integration server from Toolkit (or use the local test server). Confirm the flow starts without BIP errors.</li><li>Use MQ Explorer or an approved MQ sample client to put a valid JSON message to <code>ORDERS.IN</code>.</li><li>Confirm that the message is consumed and the transformed JSON appears on <code>ORDERS.PROCESSED</code>.</li><li>Put a message missing <code>orderId</code>. Confirm it reaches <code>ORDERS.ERROR</code> through the Catch route.</li><li>Simulate an unavailable downstream queue in DEV. Confirm rollback/retry behavior and that the input message is not silently lost.</li><li>Check the ACE Toolkit Console, runtime logs, MQ queue depths and MQ channel status.</li></ol>
+<pre># Sample client command — run only where IBM MQ sample programs are installed
+# and MQ client connectivity/environment variables are correctly configured.
+# Put a test message to the DEV input queue.
+amqsput ORDERS.IN QM.ORDERS.DEV
+
+# At the prompt, paste the JSON test message; finish input according to sample prompt.
+
+# Read a message from the DEV success queue.
+amqsget ORDERS.PROCESSED QM.ORDERS.DEV
+
+# Read a handled error message from the DEV error queue.
+amqsget ORDERS.ERROR QM.ORDERS.DEV</pre>
+<h3>13.13 Build and inspect the BAR file</h3><p>Toolkit UI sequence: open the BAR editor (File → New → BAR file, or the BAR Files section in the Application Development view, depending on Toolkit fix pack); name the BAR; add the application and the MQPolicies policy project in the editor; check the build settings; then select Build and Save. Confirm that the generated .bar file is in the expected output location. Menu wording can differ slightly between Toolkit fix packs.</p>
+<ol><li>In Toolkit, right-click the application or use the BAR file editor and choose <b>Build BAR file</b>.</li><li>Name the artifact with an immutable release identifier, for example <code>OrderIntakeApp_1.0.0+build.42.bar</code>.</li><li>Add <code>OrderIntakeApp</code>, <code>MQPolicies</code>, required libraries and message models.</li><li>Check the BAR contents and ensure the flow's policy references resolve. Do not include clear-text credentials.</li><li>For production promotion, store the BAR in the approved immutable artifact repository or upload it to the App Connect Dashboard content server and copy the generated BAR URL.</li><li>Record Git commit, build ID, ACE Toolkit/runtime version, BAR checksum (SHA-256), test results and approval record.</li></ol>
+<pre># Optional checksum command on macOS/Linux after the BAR is built.
+# Record this hash in the release manifest so the artifact can be verified.
+shasum -a 256 OrderIntakeApp_1.0.0+build.42.bar
+
+# Optional: inspect the BAR with the ACE command available in your build environment.
+# Verify command options with the exact installed ACE fix pack.
+mqsireadbar -b OrderIntakeApp_1.0.0+build.42.bar</pre>
+<p>IBM's deployment guidance recommends packaging development resources in a BAR file for production transfer. Direct Toolkit deployment is useful during development, but a controlled release should promote the tested BAR artifact.</p>
+<h3>13.14 Promote the same BAR through DEV → TEST → UAT → PROD</h3>
+<table><tr><th>Stage</th><th>What changes</th><th>Required evidence / gate</th></tr><tr><td>DEV</td><td>Deploy candidate BAR with DEV MQ policy/configuration.</td><td>Developer functional tests; valid/invalid messages; ESQL and parser errors fixed.</td></tr><tr><td>TEST / SIT</td><td>Same BAR checksum; TEST MQ endpoint and credentials.</td><td>End-to-end MQ tests; rollback; retry; duplicate/idempotency; reconnect; message ordering assumptions.</td></tr><tr><td>UAT / performance</td><td>Same BAR checksum; UAT configuration.</td><td>Business sign-off; throughput/latency; soak/failover; resource sizing; queue-depth monitoring.</td></tr><tr><td>PROD</td><td>Same approved BAR; PROD-only policy/config/secrets.</td><td>Change approval; runbook; maintenance window; rollback BAR/config; on-call and smoke-test plan.</td></tr></table>
+<p>Do not rebuild or edit source separately for each environment. Keep environment-specific endpoints, credentials and certificates in configuration/policy resources. A build that changes code after TEST is a new artifact and must pass the release gates again.</p>
+<h3>13.15 Create the PROD namespace, IBM entitlement pull secret and runtime configuration</h3>
+<p>The IBM App Connect Operator 12.0.x IntegrationRuntime documentation requires the namespace to contain a Kubernetes pull secret named <code>ibm-entitlement-key</code> before creating the runtime. Use the IBM Entitled Registry key issued for your organisation.</p>
+<pre># Create the dedicated production namespace if it does not already exist.
+kubectl create namespace ace-prod
+
+# Read the IBM Entitled Registry key without echoing it to the terminal.
+read -s IBM_ENTITLEMENT_KEY
+
+# Create the required registry pull secret in the ACE runtime namespace.
+kubectl create secret docker-registry ibm-entitlement-key \\
+  --docker-server=cp.icr.io \\
+  --docker-username=cp \\
+  --docker-password="$IBM_ENTITLEMENT_KEY" \\
+  --namespace=ace-prod
+
+# Clear the shell variable after the secret has been created.
+unset IBM_ENTITLEMENT_KEY
+
+# Confirm the secret object exists; this does not print its password.
+kubectl get secret ibm-entitlement-key -n ace-prod</pre>
+<p>Create the ACE MQ credential Configuration resource. The <code>spec.data</code> value below must be the base64-encoded content of the protected setdbparms file. The example value is deliberately a placeholder.</p>
+<pre>apiVersion: appconnect.ibm.com/v1beta1
+kind: Configuration
+metadata:
+  name: orders-mq-credentials
+  namespace: ace-prod
+spec:
+  type: setdbparms
+  data: "BASE64_ENCODED_SETDBPARMS_FILE_CONTENT"</pre>
+<p>For a private external BAR repository that requires authentication, create a separate <code>BarAuth</code> configuration using the exact supported format and add its name to <code>spec.configurations</code>. If using a Dashboard content-server BAR URL, copy the generated URL from the BAR files page. The URL must be reachable from the ACE runtime Pods.</p>
+<h3>13.16 Production IntegrationRuntime custom resource</h3>
+<p>Save the following as <code>order-intake-prod.yaml</code>. This is an IBM <code>IntegrationRuntime</code> custom resource, not a generic Deployment. The IBM Operator creates and maintains the underlying Kubernetes resources.</p>
+<pre>apiVersion: appconnect.ibm.com/v1beta1
+kind: IntegrationRuntime
+metadata:
+  name: order-intake-prod
+  namespace: ace-prod
+spec:
+  license:
+    accept: true
+    license: "YOUR_APPROVED_IBM_LICENSE_ID"
+    use: "AppConnectEnterpriseProduction"
+  version: "12.0"
+  replicas: 2
+  logFormat: json
+  barURL:
+    - "YOUR_IMMUTABLE_PROD_BAR_URL"
+  configurations:
+    - orders-mq-credentials
+  template:
+    spec:
+      containers:
+        - name: runtime
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"</pre>
+<table><tr><th>YAML field</th><th>Explanation</th></tr><tr><td><code>license.accept</code></td><td>Must be true only after your organisation has accepted the applicable IBM license.</td></tr><tr><td><code>license.license</code></td><td>Real license identifier from your entitlement. Never copy the example license from public docs blindly.</td></tr><tr><td><code>license.use</code></td><td>Must match the purchased entitlement and Kubernetes-supported App Connect Enterprise license category.</td></tr><tr><td><code>version</code></td><td><code>12.0</code> is the documented channel-style example. For strict change control, pin a fully qualified version supported by the installed Operator and your license; confirm the value in the IBM version matrix.</td></tr><tr><td><code>replicas</code></td><td>Two runtime Pods for availability/throughput. Multiple MQ consumers can process concurrently; ordering, duplicate handling and downstream idempotency must be designed and tested.</td></tr><tr><td><code>barURL</code></td><td>Immutable BAR URL for the exact artifact approved through TEST/UAT.</td></tr><tr><td><code>configurations</code></td><td>References the same-namespace Configuration object containing MQ credentials. Add TLS trust and BarAuth configuration names if required.</td></tr><tr><td><code>template.spec.containers</code></td><td>Container resource requests/limits. Values shown are illustrative; size with load tests and IBM guidance.</td></tr></table>
+<div class="warn"><b>Do not apply placeholders.</b> Replace license, BAR URL, and configuration references. Verify the CR against the installed CRD and the exact IBM Operator release. The 12.0.x documentation describes a Kubernetes support matrix; check it before using a newer Kubernetes version. Production must also include TLS trust configuration, MQ authorization, firewall/network policy, monitoring and your organisation's secret-management controls.</div>
+<h3>13.17 Production deployment commands — pre-check, deploy, verify</h3>
+<pre># STEP 1 — Use the enterprise-approved authentication method to select the PROD cluster.
+# Never commit kubeconfig or production access tokens to Git.
+kubectl config current-context
+
+# STEP 2 — Confirm the current context is the intended production cluster.
+kubectl cluster-info
+kubectl get nodes -o wide
+
+# STEP 3 — Confirm the target namespace and required entitlement secret.
+kubectl get namespace ace-prod
+kubectl get secret ibm-entitlement-key -n ace-prod
+
+# STEP 4 — Confirm the IBM Operator is healthy in its operator namespace.
+kubectl get pods -n ace-operator
+
+# STEP 5 — Confirm the IntegrationRuntime CRD is installed.
+kubectl get crd integrationruntimes.appconnect.ibm.com
+
+# STEP 6 — Validate YAML against the live Kubernetes API without creating resources.
+kubectl apply --dry-run=server -f order-intake-prod.yaml
+
+# STEP 7 — Apply the Configuration object first (if it is in a separate file).
+kubectl apply --dry-run=server -f orders-mq-credentials.yaml
+kubectl apply -f orders-mq-credentials.yaml
+
+# STEP 8 — Apply the IntegrationRuntime only after approved change authorization.
+kubectl apply --dry-run=server -f order-intake-prod.yaml
+kubectl apply -f order-intake-prod.yaml
+
+# STEP 9 — Watch the IBM custom resource until status becomes ready/healthy.
+kubectl get integrationruntime order-intake-prod -n ace-prod -w
+
+# STEP 10 — Watch the Operator-created Pods. Wait for all replicas to become Ready.
+kubectl get pods -n ace-prod -o wide -w</pre>
+<p>If the Configuration and IntegrationRuntime are combined in one YAML file, Kubernetes processes the documents in order, but keep the secret/configuration resource first and validate both objects before applying. For change-controlled PROD, the deployment pipeline should apply a reviewed manifest from the release repository.</p>
+<h3>13.18 Verify MQ connectivity and run a production smoke test</h3>
+<pre># Inspect IntegrationRuntime conditions and events.
+kubectl describe integrationruntime order-intake-prod -n ace-prod
+
+# List Pods, Services and Endpoints created for the runtime.
+kubectl get pods,services,endpoints -n ace-prod -o wide
+
+# Inspect ACE runtime logs for MQ connection, policy and flow startup messages.
+kubectl logs -n ace-prod YOUR_ACE_POD_NAME --all-containers=true --since=20m
+
+# Follow logs while the controlled smoke test runs.
+kubectl logs -f -n ace-prod YOUR_ACE_POD_NAME
+
+# Inspect CPU and memory use (requires metrics-server).
+kubectl top pods -n ace-prod
+
+# Inspect recent Kubernetes events for scheduling, image-pull or probe failures.
+kubectl get events -n ace-prod --sort-by=.metadata.creationTimestamp</pre>
+<p>Ask the MQ administrator to verify the channel connection and queue depth using MQSC. Then send one uniquely identified test order through the approved producer path. Confirm exactly one expected business result, the correct correlation ID, no unexpected duplicate, and that the input queue depth decreases while the success queue depth increases. Also test the controlled error path under an approved test plan.</p>
+<h3>13.19 Production operations, scaling and message-ordering cautions</h3>
+<ul><li><b>Scaling:</b> Change <code>spec.replicas</code> in the IntegrationRuntime resource and apply the reviewed change. Do not manually scale an Operator-managed Deployment or delete its generated resources as a routine action.</li><li><b>Concurrency:</b> Two ACE Pods may consume from the same MQ input queue. Messages can be processed concurrently; do not assume strict global ordering. If ordering matters, design queue order/flow instances/partitioning accordingly.</li><li><b>Idempotency:</b> A consumer may see a message again after rollback/retry or failure recovery. Use a business idempotency key (for example orderId + version) and make downstream processing safe against duplicates.</li><li><b>Backout:</b> Monitor <code>ORDERS.BACKOUT</code> and the queue manager DLQ. Define ownership, alert thresholds, investigation and controlled replay. Do not blindly replay poison messages.</li><li><b>Observability:</b> Monitor ACE exceptions, flow latency, CPU/memory, MQ connection state, queue depth, oldest message age, error queue growth and backout/DLQ growth.</li><li><b>Security:</b> Rotate credentials/certificates through the approved secret/configuration process; restrict network paths to MQ listener and artifact endpoints only.</li></ul>
+<h3>13.20 Rollback — restore the previous BAR and matching configuration</h3>
+<p>For an Operator-managed IntegrationRuntime, rollback is normally a change to the IntegrationRuntime's BAR URL and/or referenced configuration, followed by reconciliation. It is not simply <code>kubectl rollout undo</code> on a generated Deployment. Keep the previous manifest, immutable BAR and compatible configuration together.</p>
+<pre># Review the previous approved release manifest and its matching config first.
+# Confirm the previous BAR is still available and its checksum is known.
+
+# Validate the previous manifest against the live API.
+kubectl apply --dry-run=server -f order-intake-prod-previous.yaml
+
+# Apply the previously approved IntegrationRuntime definition after change approval.
+kubectl apply -f order-intake-prod-previous.yaml
+
+# Watch the custom resource and runtime Pods reconcile.
+kubectl get integrationruntime order-intake-prod -n ace-prod -w
+kubectl get pods -n ace-prod -w
+
+# Verify MQ connectivity, queue depths, logs and a controlled smoke test.
+kubectl describe integrationruntime order-intake-prod -n ace-prod
+kubectl get events -n ace-prod --sort-by=.metadata.creationTimestamp</pre>
+<div class="warn">Rollback does not reverse messages already committed to MQ or downstream systems. Reconcile in-flight messages, duplicates and business side effects with the application owner. Never purge production queues as a rollback shortcut.</div>
+<h3>13.21 Common production faults and first checks</h3>
+<table><tr><th>Symptom</th><th>First check</th><th>Likely cause / next action</th></tr><tr><td>ACE Pod ImagePullBackOff</td><td><code>kubectl describe pod</code></td><td>Missing/wrong <code>ibm-entitlement-key</code>, registry access, wrong image architecture.</td></tr><tr><td>IntegrationRuntime not Ready</td><td><code>kubectl describe integrationruntime</code></td><td>Unsupported runtime version/license, invalid BAR URL, config reference missing, Operator reconciliation issue.</td></tr><tr><td>MQ channel never connects</td><td>ACE logs + MQ <code>DISPLAY CHSTATUS</code></td><td>DNS/firewall/port, listener down, wrong channel/QM name, CHLAUTH, credential or TLS trust mismatch.</td></tr><tr><td>MQ 2035 / not authorized</td><td>MQ error logs + CHLAUTH / authorities</td><td>Application identity not mapped or missing connect/get/put authority.</td></tr><tr><td>Input queue depth grows</td><td><code>DISPLAY QSTATUS(ORDERS.IN) ALL</code></td><td>ACE not connected, flow stopped, low consumer throughput, downstream backpressure.</td></tr><tr><td>Backout queue grows</td><td><code>DISPLAY QSTATUS(ORDERS.BACKOUT) ALL</code></td><td>Repeated exceptions / poison messages; inspect exception, retry policy and error route.</td></tr><tr><td>Duplicate business orders</td><td>Compare MQMD MsgId/CorrelId and business key</td><td>Retry/replay or consumer concurrency; implement idempotency and safe replay.</td></tr></table>
+<h3>13.22 Official IBM references used for this chapter</h3>
+<ul><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=resources-integration-runtime-reference" rel="noopener" target="_blank">Integration Runtime reference</a> — IntegrationRuntime CR, BAR URL, configurations, version and Kubernetes requirements.</li><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=iac-installing-uninstalling-kubernetes" rel="noopener" target="_blank">Installing IBM App Connect in a Kubernetes environment</a> — Operator installation and cluster prerequisites.</li><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=iaco-installing-app-connect-operator-air-gapped-online-environment-1" rel="noopener" target="_blank">Installing the Operator with Helm</a> — chart and installation parameters.</li><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=nodes-mqinput-node" rel="noopener" target="_blank">MQInput node reference</a> — terminals, queue properties and backout behavior.</li><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=properties-mqendpoint-policy" rel="noopener" target="_blank">MQEndpoint policy</a> — client connection settings and policy references.</li><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=flows-configuring-mq-nodes-transactions" rel="noopener" target="_blank">Configuring MQ node transactions</a> — input/output transaction modes.</li><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=runtimes-setdbparmstxt-type" rel="noopener" target="_blank">setdbparms.txt configuration type for IntegrationRuntime</a> — secure MQ credentials.</li><li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=software-deploying-integration-solutions" rel="noopener" target="_blank">Deploying integration solutions</a> — BAR packaging and production deployment.</li></ul>
+</section>
+<section id="references"><h2>12. Official IBM documentation to keep open</h2>
+<ul>
+<li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=iac-installing-uninstalling-kubernetes" rel="noopener" target="_blank">Installing IBM App Connect in a Kubernetes environment</a> — cluster prerequisites and Operator installation.</li>
+<li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=operator-installing-app-connect-online-environment-only" rel="noopener" target="_blank">Installing the Operator with Helm in an online environment</a> — chart repository and install procedure.</li>
+<li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=resources-integration-runtime-reference" rel="noopener" target="_blank">Integration Runtime reference</a> — supported fields, BAR URL and custom resource examples.</li>
+<li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=acicltsc2-obtaining-app-connect-enterprise-server-image-from-container-registry" rel="noopener" target="_blank">Obtaining the ACE server image</a> — entitlement key and IBM registry.</li>
+<li><a href="https://www.ibm.com/docs/en/app-connect/12.0.x?topic=solutions-deploying-integration-production-environment" rel="noopener" target="_blank">Deploying integration solutions to production</a> — BAR deployment concepts.</li>
+<li><a href="https://kubernetes.io/docs/home/" rel="noopener" target="_blank">Kubernetes documentation</a> — Kubernetes concepts and kubectl.</li>
+</ul>
+<p class="small">IBM documentation changes as Operator and ACE fix packs evolve. Use the documentation branch that matches the exact Operator release installed in your cluster. Validate all license, resource, secret, network, security and version settings with your IBM/platform administrators before production use.</p></section>
+<div class="foot">IBM ACE 12 + Kubernetes beginner deployment guide • Educational reference • Adapt to your supported environment</div>
+</main></body></html>
